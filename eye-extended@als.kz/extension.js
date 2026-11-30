@@ -31,7 +31,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension, gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {CatBrain, SPRITES as CAT_SPRITES} from './catBrain.js';
+import {BASE_SIZE as CAT_BASE_SIZE, CatBrain, HELD_OFFSET as CAT_HELD_OFFSET, SPRITES as CAT_SPRITES} from './catBrain.js';
 
 Gio._promisify(Gio.File.prototype, 'load_contents_async');
 Gio._promisify(Gio.File.prototype, 'replace_contents_bytes_async', 'replace_contents_finish');
@@ -823,6 +823,45 @@ const CAT_HIT_SIZE = 0.4;
 // A cat that runs after the pointer, grooms itself and falls asleep next to
 // it, reacts to clicks and can be picked up and thrown. How it behaves is
 // decided in catBrain.js; this class only shows it on the stage.
+// The sprites were drawn at slightly different scales. Each one has its own
+// in cat/scales.json, so that the cat keeps its size when it switches from one
+// to another. The file comes from marsik, where tools/sprite_sizer.py sets it.
+const CAT_SCALE_LIMITS = [0.5, 1.5];
+
+// The scale of every sprite from the contents of the file; 1 for one that is
+// missing or wrong there, and for all of them when there is no file
+function parseCatScales(bytes) {
+    const scales = {};
+    for (const name in CAT_SPRITES)
+        scales[name] = 1;
+    let stored = null;
+    try {
+        if (bytes)
+            stored = JSON.parse(new TextDecoder().decode(bytes));
+    } catch (e) {
+        return scales;
+    }
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored))
+        return scales;
+    const [low, high] = CAT_SCALE_LIMITS;
+    for (const name in scales) {
+        const value = stored[name];
+        if (typeof value === 'number' && value >= low && value <= high)
+            scales[name] = value;
+    }
+    return scales;
+}
+
+// Where the paws touch the ground in most frames, as a part of the frame height
+const CAT_FLOOR = 300 / 384;
+
+// The point of a frame that stays in place when its sprite is scaled: the
+// paws stay on the ground, the held cat stays under the cursor that holds it
+function catAnchor(name) {
+    const y = name === 'held' ? 0.5 - CAT_HELD_OFFSET / CAT_BASE_SIZE : CAT_FLOOR;
+    return new Graphene.Point({x: 0.5, y});
+}
+
 class DesktopCat {
     constructor(extension, settings) {
         this._extension = extension;
@@ -886,12 +925,14 @@ class DesktopCat {
                     gicon: new Gio.FileIcon({file: dir.get_child(`${name}-${i}.png`)}),
                     icon_size: size,
                     opacity: 0,
+                    pivot_point: catAnchor(name),
                 });
                 this._actor.add_child(icon);
                 this._frames[name].push(icon);
             }
         }
         this._shownFrame = null;
+        this._loadScales(dir.get_child('scales.json'));
 
         const hitSize = Math.round(this._pixelSize * CAT_HIT_SIZE);
         this._hit = new St.Widget({
@@ -917,6 +958,29 @@ class DesktopCat {
         this._schedule(CAT_INTERVAL);
     }
 
+    // The file is read without blocking the shell; until it comes, the
+    // sprites have their drawn sizes
+    _loadScales(file) {
+        const cancellable = new Gio.Cancellable();
+        this._scalesCancellable = cancellable;
+        file.load_contents_async(cancellable, (source, result) => {
+            let bytes = null;
+            try {
+                [, bytes] = source.load_contents_finish(result);
+            } catch (e) {
+                if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    return;
+            }
+            if (cancellable.is_cancelled() || !this._frames)
+                return;
+            const scales = parseCatScales(bytes);
+            for (const [name, frames] of Object.entries(this._frames)) {
+                for (const icon of frames)
+                    icon.set_scale(scales[name], scales[name]);
+            }
+        });
+    }
+
     _stop() {
         if (this._timeoutId) {
             GLib.source_remove(this._timeoutId);
@@ -931,6 +995,8 @@ class DesktopCat {
         }
         this._actor?.destroy();
         this._actor = null;
+        this._scalesCancellable?.cancel();
+        this._scalesCancellable = null;
         this._frames = null;
         this._shownFrame = null;
         this._brain = null;
@@ -983,7 +1049,11 @@ class DesktopCat {
         // because by then the pointer may be anywhere on the screen
         if (this._brain.pressing && !(mods & Clutter.ModifierType.BUTTON1_MASK))
             this._brain.release(cursor);
-        this._brain.tick(dt, cursor);
+        // The cat asleep in a sulk opens an eye at the pointer over its body
+        const hit = this._hit;
+        const hovered = this._brain.state === 'sulk-sleep' &&
+            x >= hit.x && x < hit.x + hit.width && y >= hit.y && y < hit.y + hit.height;
+        this._brain.tick(dt, cursor, hovered);
         this._sync();
     }
 

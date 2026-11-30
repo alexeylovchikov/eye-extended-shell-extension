@@ -36,6 +36,19 @@ export const REACTIONS = {
     jump: [0.09, 0.10, 0.13, 0.09, 0.15, 0.09, 0.12, 0.13],
 };
 
+// Animations the cat plays by itself, with the durations of their frames
+const AMBIENT_DURATIONS = {
+    'sleep-ear': [0.12, 0.09, 0.18, 0.13, 0.14],
+    'stretch': [0.13, 0.13, 0.13, 0.15, 0.15, 0.15, 0.16, 0.22, 0.15, 0.13, 0.12, 0.14],
+    'turn': Array(8).fill(0.055),
+    'happy-pet': [0.15, 0.15, 0.13, 0.18, 0.18, 0.18, 0.16, 0.22],
+};
+const HUNT_STALK_SECONDS = 0.44;
+const HUNT_WAIT_SECONDS = 1.4;
+const POUNCE_DURATIONS = [0.075, 0.075, 0.09, 0.09, 0.08, 0.10, 0.15];
+const HUNT_PAUSE = 0.75;
+const AMBIENT_COOLDOWN = 6.0;
+
 // Number of frames of every sprite
 export const SPRITES = {
     groom: 8,
@@ -48,6 +61,9 @@ for (const [, name] of DIRECTIONS)
     SPRITES[name] = 4;
 for (const name in REACTIONS)
     SPRITES[name] = REACTIONS[name].length;
+for (const name in AMBIENT_DURATIONS)
+    SPRITES[name] = AMBIENT_DURATIONS[name].length;
+SPRITES.hunt = 14;
 
 // The cat was drawn for this size; distances below are given for it
 export const BASE_SIZE = 128;
@@ -66,6 +82,11 @@ const SHAKE_WINDOW = 1.1;
 const SHAKE_STROKES = 4;
 const FLEE_SECONDS = 0.65;
 const SAD_SECONDS = 2.5;
+// Thrown again while it sulks, the cat curls up: frames of the stretch
+// played backwards, then sleep
+const SULK_SETTLE_ORDER = [3, 2, 1, 0];
+const SULK_OPEN_EYE_FRAME = 3;
+const SULK_FRAME_SECONDS = 0.15;
 // Petting the sad cat: frames 2-4 are shown twice, so the hand strokes it twice
 const PET_FRAME_SECONDS = 0.18;
 const PET_FRAME_ORDER = [0, 1, 2, 3, 4, 2, 3, 4, 5, 6, 7];
@@ -73,7 +94,7 @@ const AVOID_SECONDS = 60;
 const AVOID_DISTANCE = 175;
 const FLEE_SPEED = 440;
 const PICK_UP_DELAY = 0.32;
-const HELD_OFFSET = 28;
+export const HELD_OFFSET = 28;
 const THROW_GRAVITY = 1350;
 const THROW_DROP = 105;
 const THROW_MAX_SPEED_X = 840;
@@ -103,6 +124,10 @@ function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
 }
 
+function sum(values) {
+    return values.reduce((total, value) => total + value, 0);
+}
+
 export class CatBrain {
     // size      - size of a sprite on the screen in pixels
     // stopDistance - how far from the pointer the cat sits down, in pixels;
@@ -111,7 +136,8 @@ export class CatBrain {
     // boundsAt  - function (x, y) returning {left, top, right, bottom}: the
     //             area the center of the cat may be in on that monitor
     // random    - source of random numbers, replaceable in tests
-    constructor({size, stopDistance, x, y, boundsAt, random = Math.random}) {
+    // ambientAnimations - whether the cat hunts, stretches and so on by itself
+    constructor({size, stopDistance, x, y, boundsAt, random = Math.random, ambientAnimations = true}) {
         // All distances and speeds grow with the cat
         this._k = size / BASE_SIZE;
         this._stopDistance = stopDistance ?? STOP_DISTANCE * this._k;
@@ -142,23 +168,35 @@ export class CatBrain {
         this._velocityX = 0;
         this._velocityY = 0;
         this._throwTime = 0;
+        this._throwStreak = 0;
         this._throwFloor = 0;
         this._resetShake(null);
+        this._ambientEnabled = ambientAnimations;
+        this._ambientTime = 0;
+        this._ambientMirror = false;
+        this._ambientCooldown = 0;
+        this._earCooldown = 0;
+        this._cursorSample = null;
+        this._stillTime = 0;
+        this._runTime = 0;
+        this._turnHeading = null;
+        this._turnGrace = 0;
+        this._huntCursor = {x, y};
+        this._pounceOrigin = {x, y};
+        this._pounceTarget = {x, y};
     }
 
-    // Grooming and sleeping are drawn facing right
+    _pick(items) {
+        return items[Math.floor(this._random() * items.length)];
+    }
+
+    // Grooming, sleeping and the other still animations are drawn facing right
     get mirrored() {
+        if (this.state in AMBIENT_DURATIONS || this.state === 'hunt' || this.state === 'pounce')
+            return this._ambientMirror;
+        if (this.state === 'sulk-sleep')
+            return this.sprite !== 'sad' && this._facingLeft;
         return (this.state === 'groom' || this.state === 'sleep') && this._facingLeft;
-    }
-
-    // True while a mouse button pressed on the cat is still down
-    get pressing() {
-        return this._pressing;
-    }
-
-    // Distance at which the cat sits down next to the pointer
-    get stopDistance() {
-        return this._stopDistance;
     }
 
     _show(sprite, frame) {
@@ -232,7 +270,7 @@ export class CatBrain {
                 ? safe
                 : safe.filter(angle => angleDifference(angle, this._lastEscapeAngle) >= 45);
             const choices = alternatives.length ? alternatives : safe;
-            this._escapeAngle = choices[Math.floor(this._random() * choices.length)];
+            this._escapeAngle = this._pick(choices);
             this._lastEscapeAngle = this._escapeAngle;
         }
 
@@ -275,8 +313,9 @@ export class CatBrain {
                 this._show('tumble', 6);
             }
         } else if (this._throwTime >= LAND_SOFT_DELAY) {
-            this.state = 'avoid';
-            this._avoidTime = FLEE_SECONDS;
+            // Thrown again while it sulked, the cat falls asleep in a sulk
+            this.state = this._throwStreak >= 2 ? 'sulk-sleep' : 'avoid';
+            this._avoidTime = this.state === 'sulk-sleep' ? 0 : FLEE_SECONDS;
             this._escapeAngle = null;
             this._show('sad', 0);
         } else {
@@ -284,8 +323,205 @@ export class CatBrain {
         }
     }
 
-    // Advances the cat by dt seconds; cursor is {x, y}
-    tick(dt, cursor) {
+    _startAmbient(name, mirrored = null) {
+        this.state = name;
+        this._ambientTime = 0;
+        this._ambientMirror = mirrored === null ? this._facingLeft : mirrored;
+        this._show(name, 0);
+    }
+
+    _moveToward(target, step, separation = 0) {
+        const dx = target.x - this.x;
+        const dy = target.y - this.y;
+        const distance = Math.hypot(dx, dy);
+        step = Math.min(step, distance - separation);
+        if (step > 0) {
+            const bounds = this._boundsAt(this.x, this.y);
+            this.x = clamp(this.x + dx * step / distance, bounds.left, bounds.right);
+            this.y = clamp(this.y + dy * step / distance, bounds.top, bounds.bottom);
+        }
+    }
+
+    // Plays the current still animation. Returns true while it goes on.
+    _tickAmbient(dt, cursor) {
+        if (this.state === 'hunt') {
+            this._ambientTime += dt;
+            const movement = Math.hypot(cursor.x - this._huntCursor.x, cursor.y - this._huntCursor.y);
+            if (movement >= 11 * this._k) {
+                if (movement > 120 * this._k ||
+                    Math.hypot(cursor.x - this.x, cursor.y - this.y) > 190 * this._k) {
+                    // Lost interest
+                    this._endAmbient();
+                    return false;
+                }
+                this.state = 'pounce';
+                this._ambientTime = 0;
+                this._pounceOrigin = {x: this.x, y: this.y};
+                this._pounceTarget = this._huntCursor;
+                this._show('hunt', 7);
+                return true;
+            }
+            let frame;
+            if (this._ambientTime < HUNT_STALK_SECONDS) {
+                this._moveToward(this._huntCursor, 46 * this._k * dt, 26 * this._k);
+                frame = Math.min(3, Math.floor(this._ambientTime / HUNT_STALK_SECONDS * 4));
+            } else if (this._ambientTime < HUNT_STALK_SECONDS + HUNT_WAIT_SECONDS) {
+                frame = 4 + Math.floor((this._ambientTime - HUNT_STALK_SECONDS) * 8) % 3;
+            } else {
+                // Waited in vain
+                this._endAmbient();
+                return false;
+            }
+            this._show('hunt', frame);
+            return true;
+        }
+
+        if (this.state === 'pounce') {
+            this._ambientTime += dt;
+            let remaining = this._ambientTime;
+            for (let index = 0; index < POUNCE_DURATIONS.length; index++) {
+                if (remaining < POUNCE_DURATIONS[index]) {
+                    const progress = clamp((this._ambientTime - 0.075) / 0.335, 0, 1);
+                    const {x, y} = this._pounceOrigin;
+                    const {x: tx, y: ty} = this._pounceTarget;
+                    const bounds = this._boundsAt(x, y);
+                    this.x = clamp(x + (tx - x) * progress, bounds.left, bounds.right);
+                    // The cat leaps in an arc
+                    this.y = clamp(y + (ty - y) * progress -
+                        22 * this._k * 4 * progress * (1 - progress), bounds.top, bounds.bottom);
+                    this._show('hunt', 7 + index);
+                    return true;
+                }
+                remaining -= POUNCE_DURATIONS[index];
+            }
+            this._endAmbient();
+            return false;
+        }
+
+        const name = this.state;
+        if (!(name in AMBIENT_DURATIONS))
+            return false;
+        this._ambientTime += dt;
+        let remaining = this._ambientTime;
+        const durations = AMBIENT_DURATIONS[name];
+        for (let index = 0; index < durations.length; index++) {
+            if (remaining < durations[index]) {
+                this._show(name, index);
+                return true;
+            }
+            remaining -= durations[index];
+        }
+        if (name === 'sleep-ear') {
+            this.state = 'sleep';
+            this._show('sleep', 0);
+        } else if (name === 'turn' || name === 'stretch') {
+            this.state = 'run';
+            this._runTime = 0;
+            this._turnHeading = null;
+            this._turnGrace = 0;
+        } else {
+            this._endAmbient();
+        }
+        return false;
+    }
+
+    // Back to grooming, with a pause before the next still animation
+    _endAmbient() {
+        this.state = 'groom';
+        this._restTime = 0;
+        this._ambientCooldown = AMBIENT_COOLDOWN;
+        this._show('groom', 0);
+    }
+
+    // Starts or plays a still animation. Returns true when it took the tick.
+    _ambientEvent(dt, cursor, dx, dy, distance) {
+        this._ambientCooldown = Math.max(0, this._ambientCooldown - dt);
+        this._earCooldown = Math.max(0, this._earCooldown - dt);
+        const previous = this._cursorSample;
+        this._cursorSample = cursor;
+        const speed = previous && dt > 0
+            ? Math.hypot(cursor.x - previous.x, cursor.y - previous.y) / dt
+            : 0;
+        this._stillTime = speed <= 5 * this._k ? this._stillTime + dt : 0;
+        if (this._tickAmbient(dt, cursor))
+            return true;
+
+        if (this.state === 'sleep') {
+            const wake = this._stopDistance + WAKE_MARGIN * this._k;
+            const asleep = this._restTime - SPRITES.groom * GROOM_LOOPS / GROOM_FPS;
+            if (distance > wake && asleep >= 10) {
+                this._startAmbient('stretch', dx < 0);
+                return true;
+            }
+            if (distance <= wake && 20 * this._k <= speed && this._earCooldown === 0) {
+                this._earCooldown = 4.0;
+                this._startAmbient('sleep-ear');
+                return true;
+            }
+        }
+
+        if (this.state === 'groom' && this._ambientCooldown === 0) {
+            if (this._stillTime >= HUNT_PAUSE && 24 * this._k <= distance &&
+                distance <= this._stopDistance + 14 * this._k) {
+                this._huntCursor = cursor;
+                this._startAmbient('hunt', dx < 0);
+                return true;
+            }
+        }
+
+        if (this.state === 'run' || (this.state === 'groom' && this._turnGrace > 0)) {
+            const target = Math.atan2(dy, dx) * 180 / Math.PI;
+            if (this._turnHeading === null)
+                this._turnHeading = target;
+            const heading = this._turnHeading;
+            if (this._runTime >= 0.10 && distance > this._stopDistance + 8 * this._k &&
+                angleDifference(heading, target) >= 110) {
+                this._startAmbient('turn', Math.cos(heading * Math.PI / 180) < 0);
+                return true;
+            }
+            if (this.state === 'run' && distance > this._stopDistance) {
+                this._runTime += dt;
+                this._turnGrace = 0.24;
+                // Follow the running heading with a lag, so that a sweep of
+                // the cursor past the cat over several ticks still counts
+                // as a reversal
+                const change = ((target - heading + 180) % 360 + 360) % 360 - 180;
+                this._turnHeading += clamp(change, -220 * dt, 220 * dt);
+            } else {
+                this._turnGrace -= dt;
+            }
+        } else {
+            this._runTime = 0;
+            this._turnHeading = null;
+            this._turnGrace = 0;
+        }
+        return false;
+    }
+
+    // hovered - whether the pointer is over the cat
+    _tickSulkSleep(dt, hovered) {
+        this._avoidTime += dt;
+        if (this._avoidTime < SAD_SECONDS) {
+            this._show('sad', this._avoidTime % 2.4 >= 2.25 ? 1 : 0);
+            return;
+        }
+        let time = this._avoidTime - SAD_SECONDS;
+        const settle = Math.floor(time / SULK_FRAME_SECONDS);
+        if (settle < SULK_SETTLE_ORDER.length) {
+            this._show('stretch', SULK_SETTLE_ORDER[settle]);
+            return;
+        }
+        time -= SULK_SETTLE_ORDER.length * SULK_FRAME_SECONDS;
+        // It opens one eye at the pointer over it
+        if (hovered)
+            this._show('sleep-ear', SULK_OPEN_EYE_FRAME);
+        else
+            this._show('sleep', Math.floor(time * SLEEP_FPS) % SPRITES.sleep);
+    }
+
+    // Advances the cat by dt seconds; cursor is {x, y}; hovered tells
+    // whether the pointer is over the cat
+    tick(dt, cursor, hovered = false) {
         dt = Math.min(dt, this.state === 'sleep' ? MAX_SLEEP_STEP : MAX_STEP);
 
         if (this._pressing) {
@@ -301,6 +537,10 @@ export class CatBrain {
         }
         if (this.state === 'thrown' || this.state === 'landed') {
             this._updateThrow(dt);
+            return;
+        }
+        if (this.state === 'sulk-sleep') {
+            this._tickSulkSleep(dt, hovered);
             return;
         }
         if (this.state === 'pet') {
@@ -339,6 +579,7 @@ export class CatBrain {
                 return;
             }
             this.state = 'run';
+            this._throwStreak = 0;
         }
 
         if (this.state === 'reaction') {
@@ -358,6 +599,9 @@ export class CatBrain {
             }
             this.state = 'run';
         }
+
+        if (this._ambientEnabled && this._ambientEvent(dt, cursor, dx, dy, distance))
+            return;
 
         const stopDistance = this._stopDistance;
         if (this.state !== 'run' && distance > stopDistance + WAKE_MARGIN * this._k)
@@ -399,7 +643,7 @@ export class CatBrain {
 
     // The left mouse button went down on the cat
     press(cursor) {
-        if (this.state === 'thrown' || this.state === 'landed' || this.state === 'pet')
+        if (['thrown', 'landed', 'pet', 'happy-pet'].includes(this.state))
             return;
         this._pressing = true;
         this._pressTime = 0;
@@ -426,14 +670,25 @@ export class CatBrain {
                 -THROW_MAX_SPEED_UP * this._k, THROW_MAX_SPEED_DOWN * this._k);
             this._throwFloor = clamp(this.y + THROW_DROP * this._k, bounds.top, bounds.bottom);
             this._throwTime = 0;
+            this._throwStreak += 1;
             this.state = 'thrown';
             this._show('tumble', 4);
             return;
         }
 
-        // A short click on the sad cat pets it and makes up the quarrel
-        if (this.state === 'avoid') {
+        // A click wakes the cat asleep in a sulk; it stretches and runs on
+        if (this.state === 'sulk-sleep' && this.sprite !== 'sad') {
+            this._throwStreak = 0;
+            this._avoidTime = 0;
+            this._resetShake(null);
+            this._startAmbient('stretch');
+            return;
+        }
+        // A short click on the sad cat pets it and makes up the quarrel;
+        // a fleeing cat ignores the click
+        if (this.state === 'avoid' || this.state === 'sulk-sleep') {
             if (this.sprite === 'sad') {
+                this._throwStreak = 0;
                 this.state = 'pet';
                 this._petTime = 0;
                 this._avoidTime = 0;
@@ -443,15 +698,18 @@ export class CatBrain {
             }
             return;
         }
+        // A click on the head of the grooming cat strokes it
+        if (this._ambientEnabled && this.state === 'groom' &&
+            Math.abs(cursor.x - this.x) < 34 * this._k && cursor.y < this.y - 3 * this._k) {
+            this._startAmbient('happy-pet');
+            return;
+        }
 
         // A short click starts a reaction
-        if (this.state === 'reaction') {
-            const duration = REACTIONS[this._reaction].reduce((sum, value) => sum + value, 0);
-            if (this._reactionTime < duration)
-                return;
-        }
+        if (this.state === 'reaction' && this._reactionTime < sum(REACTIONS[this._reaction]))
+            return;
         const names = Object.keys(REACTIONS).filter(name => name !== this._lastReaction);
-        this._reaction = names[Math.floor(this._random() * names.length)];
+        this._reaction = this._pick(names);
         this._lastReaction = this._reaction;
         this._reactionTime = 0;
         this.state = 'reaction';

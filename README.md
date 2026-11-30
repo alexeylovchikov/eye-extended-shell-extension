@@ -72,6 +72,10 @@ switch in the menu of the eye.
 - Hold the left button on the cat to pick it up by the scruff, carry it and throw it.
 - Shake the cursor next to the cat, or throw it, and it runs away, sulks and avoids the cursor for a minute.
 - Click the sad cat to pet it, and it stops avoiding the cursor.
+- Click the head of the grooming cat to stroke it, and it purrs.
+- Keep the cursor still next to the cat: it stalks the cursor and pounces when the cursor moves.
+- While it sleeps, it twitches an ear at a cursor moving nearby, and stretches when it wakes up after a long nap.
+- Throw the cat again while it sulks and it curls up and dozes, opening an eye while the cursor is over it. Click it to wake it up: it stretches and runs after the cursor again.
 
 Only the body of the cat takes clicks; clicks next to it reach the window underneath.
 

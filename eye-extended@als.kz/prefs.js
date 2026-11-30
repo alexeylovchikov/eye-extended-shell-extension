@@ -298,6 +298,9 @@ export default class EyeExtendedPreferences extends ExtensionPreferences {
             [_('Hold the left button on the cat'), _('Pick it up by the scruff, carry it and throw it')],
             [_('Shake the cursor next to the cat'), _('It runs away, sulks and avoids the cursor for a minute')],
             [_('Click the sad cat'), _('Pet it, and it stops avoiding the cursor')],
+            [_('Click the head of the grooming cat'), _('Stroke it, and it purrs')],
+            [_('Keep the cursor still next to the cat'), _('It stalks the cursor and pounces when it moves')],
+            [_('Throw the sad cat again'), _('It curls up and dozes, opening an eye at the cursor over it; click it to wake it up')],
         ])
             playGroup.add(new Adw.ActionRow({title, subtitle}));
 
