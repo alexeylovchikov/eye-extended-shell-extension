@@ -186,6 +186,16 @@ export class CatBrain {
         this._pounceTarget = {x, y};
     }
 
+    // True while a mouse button pressed on the cat is still down
+    get pressing() {
+        return this._pressing;
+    }
+
+    // Distance at which the cat sits down next to the pointer
+    get stopDistance() {
+        return this._stopDistance;
+    }
+
     _pick(items) {
         return items[Math.floor(this._random() * items.length)];
     }
