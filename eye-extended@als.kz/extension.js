@@ -394,17 +394,7 @@ class MouseCircle {
         if (this._pointer)
             this._pointer.gicon = click.icon;
 
-        const actor = new St.Icon({
-            x: x - pixelSize / 2,
-            y: y - pixelSize / 2,
-            reactive: false,
-            can_focus: false,
-            track_hover: false,
-            icon_size: this._size,
-            opacity: this._opacity,
-            gicon: click.icon,
-        });
-        Main.uiGroup.add_child(actor);
+        const actor = this._addFlash(x, y, click.icon);
 
         // The flash is destroyed when it has faded away, when the indicator
         // is turned off and when the extension is disabled
@@ -415,6 +405,23 @@ class MouseCircle {
             scale_y: scale,
             opacity: 0,
         }, CLICK_ANIMATION_DURATION, EASE_OUT_QUAD, () => actor.destroy());
+    }
+
+    // A copy of the shape at the click; the caller fades it away
+    _addFlash(x, y, icon) {
+        const pixelSize = this._pixelSize;
+        const actor = new St.Icon({
+            x: x - pixelSize / 2,
+            y: y - pixelSize / 2,
+            reactive: false,
+            can_focus: false,
+            track_hover: false,
+            icon_size: this._size,
+            opacity: this._opacity,
+            gicon: icon,
+        });
+        Main.uiGroup.add_child(actor);
+        return actor;
     }
 }
 
